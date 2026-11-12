@@ -1,4 +1,4 @@
-"""A ``june_analysis``-owned facade above the vendored ``june_events`` reader.
+"""Reader handle to one run's *Events file*.
 
 ``SimulationEvents`` is a bound handle to one run's *Events file*: it owns the
 ``events/`` HDF5 prefix and the ``str(path)`` coercion that Consumers otherwise

@@ -19,10 +19,16 @@ plots. Read by `core/load_data/june_events`.
 
 **SimulationEvents**:
 The reader handle to one run's **Events file** — exposes its available **Event
-type**s (with row counts) and loads them, decoded or enriched. Owns the light
-details Consumers otherwise repeat (the `events/` prefix, path coercion). Bound to
-one file; events-only — the World file is an input the run *consumes*, so it stays
-outside this handle.
+type**s (with row counts) and loads them, decoded, located or enriched. Owns the
+light details Consumers otherwise repeat (the `events/` prefix, path coercion).
+Bound to one file; events-only — the World file is an input the run *consumes*,
+so it stays outside this handle.
+
+**Events file layout**:
+Where each part of an **Events file** lives — `events/<Event type>`,
+`metadata/registries/<name>`, `lookups/{people,venues,people_properties}` — plus
+the row-chunk size for large reads. Declared once, in `june_events`; every reader
+and writer of the file takes it from there rather than restating it.
 
 **World file**:
 `world_state.h5` — geography, population, venues for a run. Optional. Read (via

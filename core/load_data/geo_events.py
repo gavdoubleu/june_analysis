@@ -7,9 +7,8 @@ does, but only by joining the **entire** people lookup (plus every
 **only** ``geo_unit_id`` from those lookups and coalesces it to one column per
 event (venue-then-person priority), returning just ``time, geo_unit_id``.
 
-Owned by ``june_analysis`` (not the vendored ``june_events``) because the
-venue/person priority is an analysis choice, keeping vendored ``june_events``
-divergence minimal. No render deps are imported here (ADR-0002).
+The venue/person priority is an analysis choice (ADR-0005). No render deps are
+imported here (ADR-0002).
 """
 
 from __future__ import annotations
