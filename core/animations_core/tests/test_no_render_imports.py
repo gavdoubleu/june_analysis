@@ -19,12 +19,11 @@ import sys
 _IMPORT_PROBE = """
 import sys
 import core.animations_core as ac
-from core.animations_core.build_animation.projection import utm_zone, bbox_from_coords
+from core.animations_core.build_animation.projection import utm_epsg
 
 coords = {1: (52.0, -1.5), 2: (53.1, -0.9)}
 ac.RenderConfig()
-utm_zone(coords)
-bbox_from_coords(coords)
+utm_epsg(coords)
 
 forbidden = ("matplotlib", "cartopy", "pyproj", "PIL", "imageio_ffmpeg", "ffmpeg")
 leaked = [m for m in forbidden if m in sys.modules]

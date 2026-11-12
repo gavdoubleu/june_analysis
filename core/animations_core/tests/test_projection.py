@@ -1,12 +1,11 @@
-"""Tracer 1: pure projection maths — UTM zone + bbox from coord medians.
+"""Tracer 1: pure projection maths — UTM zone/EPSG from coord medians.
 
 No render deps: zone selection is arithmetic on lon/lat medians (borrowed from
-MAY2 ``world_map/projection/utm.py``); bbox is the coord min/max. These frame
+MAY2 ``world_map/projection/utm.py``). These frame
 every downstream raster/basemap step, so they are tested standalone.
 """
 
 from core.animations_core.build_animation.projection import (
-    bbox_from_coords,
     utm_epsg,
     utm_zone,
 )
@@ -30,9 +29,3 @@ def test_utm_epsg_southern_hemisphere():
     coords = {1: (-33.9, 18.4), 2: (-34.1, 18.6)}  # Cape Town ~ zone 34S
     assert utm_zone(coords) == 34
     assert utm_epsg(coords) == 32734
-
-
-def test_bbox_from_coords_is_min_max():
-    coords = {1: (52.0, -1.5), 2: (53.1, -0.9), 3: (51.4, -2.2)}
-    bbox = bbox_from_coords(coords)
-    assert bbox == {"west": -2.2, "east": -0.9, "south": 51.4, "north": 53.1}
