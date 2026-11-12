@@ -169,14 +169,18 @@ def _people(person_ids, geo_unit_ids):
     return np.array([(pid, geo, 0, -1.0) for pid, geo in zip(person_ids, geo_unit_ids)], dtype=PEOPLE_DTYPE)
 
 
-def _write_run(run_dir, *, people, deaths, admissions, people_storage=None, registry=None, properties=None):
+def _write_run(
+    run_dir, *, people, deaths, admissions, people_storage=None, events_storage=None, registry=None, properties=None,
+):
     """A minimal run dir the CLI accepts: manifest, config and events file."""
     (run_dir / "configs").mkdir(parents=True)
     (run_dir / "manifest.yaml").write_text(f"lineage:\n  world_path: {WORLD_PATH}\n")
     (run_dir / "configs" / "simulation.yaml").write_text(f"time:\n  start_date: '{START_DATE}'\n")
     with h5py.File(run_dir / "simulation_events.h5", "w") as fh:
-        fh.create_dataset(DEATHS, data=np.array(deaths, dtype=DTYPE))
-        fh.create_dataset(HOSPITAL_ADMISSIONS, data=np.array(admissions, dtype=HOSPITAL_DTYPE))
+        fh.create_dataset(DEATHS, data=np.array(deaths, dtype=DTYPE), **(events_storage or {}))
+        fh.create_dataset(
+            HOSPITAL_ADMISSIONS, data=np.array(admissions, dtype=HOSPITAL_DTYPE), **(events_storage or {}),
+        )
         fh.create_dataset("lookups/people", data=people, **(people_storage or {}))
         if registry is not None:
             fh.create_dataset("metadata/registries/symptoms", data=registry, dtype=h5py.string_dtype())
@@ -329,6 +333,37 @@ def test_stitched_lookups_keep_storage_layout_and_first_run_tables(tmp_path, mon
         assert people.maxshape == (None,)
         assert stitched["lookups/venues"][:].tolist() == [(0, 1)]
         assert [label.decode() for label in stitched["metadata/registries/symptoms"][:]] == symptoms
+
+
+def test_stitched_event_tables_keep_the_first_run_storage_layout(tmp_path, monkeypatch):
+    """Stitched event tables are stored as the first run stores them (as JUNE
+    writes them: gzip, no shuffle, fixed-row chunks), not uncompressed."""
+    events_storage = {"chunks": (2,), "maxshape": (None,), "compression": "gzip", "compression_opts": 6}
+    first_deaths = [(1, 0, 53.0), (2, 0, 54.0), (1, 0, SPLIT_DAY + 0.9)]
+    second_deaths = [(7, 0, RESUME_TIME), (7, 0, 55.0), (2, 0, 56.0)]
+    first_run = _write_run(
+        tmp_path / "first", people=_people([1, 2], [10, 20]), events_storage=events_storage,
+        deaths=first_deaths, admissions=[(1, 0, 53.0)],
+    )
+    second_run = _write_run(
+        tmp_path / "second", people=_people([2, 7], [20, 70]), events_storage=events_storage,
+        deaths=second_deaths, admissions=[(7, 0, RESUME_TIME)],
+    )
+
+    stitched_path = _run_cli(monkeypatch, first_run, second_run, tmp_path / "stitched")
+
+    with h5py.File(first_run / "simulation_events.h5", "r") as first, \
+         h5py.File(stitched_path, "r") as stitched:
+        for event_path in (DEATHS, HOSPITAL_ADMISSIONS):
+            source, output = first[event_path], stitched[event_path]
+            assert output.compression == source.compression
+            assert output.compression_opts == source.compression_opts
+            assert output.shuffle == source.shuffle
+            assert output.chunks == source.chunks
+            assert output.maxshape == (None,)
+        expected_deaths = [row for row in first_deaths if row[2] < RESUME_TIME] + second_deaths
+        assert stitched[DEATHS][:].tolist() == expected_deaths
+        assert stitched[HOSPITAL_ADMISSIONS][:].tolist() == [(1, 0, 53.0), (7, 0, RESUME_TIME)]
 
 
 def test_stitched_people_properties_line_up_with_the_merged_people(tmp_path, monkeypatch):

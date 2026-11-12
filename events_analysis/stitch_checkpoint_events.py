@@ -354,13 +354,7 @@ def stitch_event_type(
     if TIME_FIELD not in first_dset.dtype.names or TIME_FIELD not in second_dset.dtype.names:
         raise ValueError(f"{event_path} is missing a {TIME_FIELD!r} field in one of the input files")
 
-    output_dset = output_h5.create_dataset(
-        event_path,
-        shape=(0,),
-        maxshape=(None,),
-        dtype=first_dset.dtype,
-        chunks=True,
-    )
+    output_dset = _create_like(output_h5, event_path, first_dset)
 
     n_from_first, _, last_kept_time = _copy_chunks_filtered(
         first_dset, output_dset, 0, lambda chunk: chunk[TIME_FIELD] < split_time
@@ -494,17 +488,29 @@ def check_person_coverage(stitched_h5: h5py.File) -> None:
     logger.info("coverage OK: every event's person_id is in %s", PEOPLE_DATASET)
 
 
-def _create_like(output_h5: h5py.File, path: str, data: np.ndarray, template: h5py.Dataset) -> None:
-    """Write `data` at `path` with `template`'s dtype, chunking and compression,
-    so the merged table reads like the source one."""
-    output_h5.create_dataset(
+def _create_like(
+    output_h5: h5py.File, path: str, template: h5py.Dataset, data: np.ndarray | None = None
+) -> h5py.Dataset:
+    """Create `path` with `template`'s dtype, chunking and compression, so the
+    stitched table reads and sizes like the source one.
+
+    With `data`, write it; the result is resizable only if `template` is.
+    Without `data`, create an empty table that is always resizable, for block
+    appends. Resizing needs chunks, so a contiguous template falls back to
+    automatic chunking with its own (i.e. no) compression.
+    """
+    resizable = data is None or None in (template.maxshape or ())
+    chunks = template.chunks
+    if resizable and chunks is None:
+        chunks = True
+    return output_h5.create_dataset(
         path,
-        data=data,
-        dtype=template.dtype,
-        chunks=template.chunks,
-        # A bounded maxshape fits the template's rows, not the merge's; carry
+        # A bounded maxshape fits the template's rows, not the stitch's; carry
         # over only whether the table is resizable.
-        maxshape=(None,) if None in (template.maxshape or ()) else None,
+        maxshape=(None,) if resizable else None,
+        **({"shape": (0,)} if data is None else {"data": data}),
+        dtype=template.dtype,
+        chunks=chunks,
         compression=template.compression,
         compression_opts=template.compression_opts,
         shuffle=template.shuffle,
@@ -543,7 +549,7 @@ def write_lookups(first_h5: h5py.File, second_h5: h5py.File, output_h5: h5py.Fil
     first_people = first_h5[PEOPLE_DATASET][:]
     second_people = second_h5[PEOPLE_DATASET][:]
     merged_people = merge_people_lookups(first_people, second_people)
-    _create_like(output_h5, PEOPLE_DATASET, merged_people, first_h5[PEOPLE_DATASET])
+    _create_like(output_h5, PEOPLE_DATASET, first_h5[PEOPLE_DATASET], merged_people)
     shared_count = np.isin(first_people[PERSON_ID_FIELD], second_people[PERSON_ID_FIELD]).sum()
     logger.info(
         "merged %s: %d rows (%d from first run, %d from second run, %d shared)",
@@ -561,7 +567,7 @@ def write_lookups(first_h5: h5py.File, second_h5: h5py.File, output_h5: h5py.Fil
             first_person_ids, second_person_ids, first_h5[path][:], second_h5[path][:],
             property_name=property_name,
         )
-        _create_like(output_h5, path, merged_values, first_h5[path])
+        _create_like(output_h5, path, first_h5[path], merged_values)
         logger.info("merged %s: %d rows", path, len(merged_values))
 
 
