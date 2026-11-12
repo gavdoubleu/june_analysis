@@ -1,20 +1,32 @@
 """Stitch two checkpoint-resumed runs' Events files into one.
 
-Scenario: a run (`--first-run-dir`) wrote checkpoints partway through and was
-later resumed from one of them by a second run (`--second-run-dir`, possibly
-with different config from that point on — e.g. a different transmissibility).
-Both therefore share a prefix of simulated days but diverge from the
-checkpoint day onwards. This script builds one `simulation_events.h5` that is
-the first run up to (not including) `--split-day`, followed by the whole of
-the second run — a seamless timeline with no double-counted day.
+Scenario: a run (`--first-run-dir`) wrote checkpoints and was later resumed
+from one of them by a second run (`--second-run-dir`, possibly with different
+config from that point on — e.g. a different transmissibility). Both share
+every simulated day up to and including the checkpointed day and diverge
+after it. This script builds one `simulation_events.h5` that is the first run
+before the split time, followed by the whole of the second run — a seamless
+timeline with no double-counted event.
 
-The split is *not* a whole day. A checkpoint is written partway through a
-day (JUNE's `on_dates` checkpoints land on a timestep boundary, e.g. day 54
-at 13:00 = `time` 54.5417), so trimming the first run at `time < 54.0`
-discards half a day of events that the second run never regenerates — a
-visible downwards spike on the join day. The split time is therefore
-auto-detected as the second run's earliest recorded event time; `--split-day`
-exists only to override that.
+Where the split falls. JUNE writes a checkpoint at the end of a completed day
+and resumes at the next day, re-running nothing of the checkpointed day. Yet
+the second run's earliest events fall *inside* the checkpointed day: disease
+progression runs at each timestep's start and logs every trajectory
+transition since a person's last processed time, stamped with the
+transition's own continuous time. So the second run's first timestep (e.g.
+day 55, 00:00, after a day-54 checkpoint) logs transitions timed after the
+checkpointed day's last timestep start (13:00 = `time` 54.5417). The first
+run logged those same transitions on its own day 55, so both runs hold them.
+Everything the first run logged during the checkpointed day is timed at or
+before 13:00, and the second run holds none of it.
+
+The split time is auto-detected as the second run's earliest event time; the
+second run owns everything from there on. That time is necessarily after the
+checkpointed day's last timestep start, so `time < split_time` keeps every
+first-run row at that timestep (e.g. its 13:00 infections). A whole-day cut
+(`time < 54.0`) instead discards the checkpointed day, which the second run
+never regenerates — a visible downwards spike on the join day.
+`--split-day` exists only to override the auto-detection.
 
 Lookups: `lookups/people` lists only the people a run's events reference, so
 it differs between the two runs even with a shared World file. It and
@@ -78,10 +90,12 @@ CHUNK_ROWS = 5_000_000  # matches core/load_data/june_events/io/raw_tables.py
 # over every row as it copies, and `check_boundary` fails if the two disagree.
 RESUME_SCAN_ROWS = CHUNK_ROWS
 
-# The split time must coincide *exactly* with the second run's first event:
-# any earlier and the two runs overlap (double-counted events), any later and
-# the window between them is lost from both (the join-day dip). Both times
-# come off the same timestep grid, so only float noise needs tolerating.
+# Tolerance for comparing the split time with the second run's earliest event
+# (`check_boundary`, the `--split-day` warning). Any split in (checkpointed
+# day's last timestep start, second run's earliest event] yields the same
+# stitch, but only the earliest event is readable from the files, so that is
+# the split. Auto-detected, the split *is* that event's time, so only float
+# noise needs tolerating. The cut itself is an exact `time < split_time`.
 TIME_TOLERANCE_DAYS = 1e-6
 
 
@@ -242,14 +256,17 @@ def _event_type_paths(h5_path: Path) -> set[str]:
 
 
 def detect_resume_time(second_h5: h5py.File) -> float:
-    """Earliest event time recorded by the resumed run — i.e. the timestep the
-    checkpoint was taken at, and so the only correct place to cut the first run.
+    """Earliest event time recorded by the resumed run: the split time, from
+    which the resumed run owns every event (see the module docstring).
 
     Scans the head of every `events/*` table rather than every row: see
-    `RESUME_SCAN_ROWS`. Minimum is taken across event types because a type can
-    be silent at the resume timestep (`events/infections` records nothing until
-    the timestep after the resume, so on its own it would put the cut a full
-    day late).
+    `RESUME_SCAN_ROWS`. Minimum is taken across event types because types
+    start at different times after the resume. Progression-driven types
+    (symptom changes, admissions, deaths, ...) carry continuous transition
+    times from just after the checkpointed day's last timestep start, while
+    timestep-stamped types (`events/infections`) start at the next day. A cut
+    there would keep the first run's progression rows in between and
+    double-count them.
     """
     resume_time = None
     for name, dataset in second_h5.get("events", {}).items():
@@ -408,13 +425,14 @@ def check_boundary(split_time: float, second_run_first_times: dict[str, float], 
     """Report on whether the join came out seamless, using the exact per-row
     minima gathered while copying rather than `detect_resume_time`'s head scan.
 
-    The one invariant that makes the timeline continuous: the second run's
-    earliest event sits exactly on `split_time`. Earlier means the runs overlap
-    and the shared window is double-counted; later means that window was cut
-    from the first run and never replaced by the second — the anomalous dip on
-    the join day. The comparison is against the *global* earliest across event
-    types, since a type can be silent at the resume timestep and legitimately
-    start later.
+    The one invariant that makes the timeline continuous: `split_time` is the
+    second run's earliest event. Earlier, and the window [earliest, split) is
+    kept from both runs and double-counted; later, and the window [split,
+    earliest) is kept from neither — the anomalous dip on the join day when
+    the split falls at or before the checkpointed day's last timestep start.
+    The comparison is against the *global* earliest across event types, since
+    types legitimately start at different times after the resume (see
+    `detect_resume_time`).
 
     `strict` raises on a violation; it is off when the caller overrode the split
     time by hand, where a deliberate gap or overlap is the caller's business.
@@ -585,8 +603,9 @@ def main() -> None:
                          help="run dir resumed from a checkpoint of the first")
     parser.add_argument("--split-day", type=float, default=None,
                          help="override the auto-detected resume time, in days since start_date; "
-                              "the first run is trimmed to time < this. Checkpoints land mid-day, so "
-                              "a whole number is almost always wrong — leave this unset")
+                              "the first run is trimmed to time < this. The resumed run's first events "
+                              "fall inside the checkpointed day, after its last timestep start, so a "
+                              "whole number is almost always wrong — leave this unset")
     parser.add_argument("--output-dir", type=Path, default=Path("data/runs/full_gb_2.0_then_0.8_day54"),
                          help="destination run dir for the stitched simulation_events.h5")
     args = parser.parse_args()
@@ -607,7 +626,7 @@ def main() -> None:
         check_shared_lookups_match(first_h5, second_h5)
 
         resume_time = detect_resume_time(second_h5)
-        logger.info("second run resumed at time=%s (day %d, %s of a day in)",
+        logger.info("second run's earliest event at time=%s (day %d, %s of a day in)",
                     resume_time, int(resume_time), round(resume_time % 1, 4))
 
         split_time = resume_time if args.split_day is None else args.split_day

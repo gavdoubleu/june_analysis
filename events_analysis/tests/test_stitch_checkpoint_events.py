@@ -1,8 +1,8 @@
 """Boundary behaviour of `stitch_checkpoint_events`.
 
-Regression cover for the mid-day resume: checkpoints land on a timestep, not
-at midnight, so cutting the first run on a whole day drops the events between
-midnight and the resume and the join day comes out anomalously low.
+Regression cover for the split time: the resumed run's earliest events fall
+inside the checkpointed day, so cutting the first run on a whole day drops
+that day's events and the join day comes out anomalously low.
 """
 
 import sys
@@ -77,7 +77,7 @@ def test_detect_resume_time_finds_the_mid_day_timestep(tmp_path):
 
 
 def test_detect_resume_time_takes_the_minimum_across_event_types(tmp_path):
-    """A type silent at the resume timestep must not push the split later."""
+    """A type that starts later after the resume must not push the split later."""
     path = tmp_path / "second.h5"
     with h5py.File(path, "w") as fh:
         fh.create_dataset(DEATHS, data=_rows([RESUME_TIME, 55.0]))
