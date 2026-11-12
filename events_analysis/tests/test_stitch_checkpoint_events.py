@@ -489,6 +489,26 @@ def test_shared_lookup_mismatch_writes_no_output(tmp_path, monkeypatch):
     assert not (tmp_path / "stitched").exists()
 
 
+def test_event_type_in_only_one_run_is_rejected_before_writing(tmp_path, monkeypatch):
+    """Copied whole, a first-run-only type would carry the abandoned timeline
+    past the split."""
+    first_run = _write_run(
+        tmp_path / "first", people=_people([1], [10]),
+        deaths=[(1, 0, 53.0)], admissions=[(1, 0, 53.0)],
+    )
+    second_run = _write_run(
+        tmp_path / "second", people=_people([7], [70]),
+        deaths=[(7, 0, RESUME_TIME)], admissions=[(7, 0, RESUME_TIME)],
+    )
+    with h5py.File(first_run / "simulation_events.h5", "a") as fh:
+        fh.create_dataset("events/infections", data=_rows([53.0, 56.0]))
+
+    with pytest.raises(ValueError, match=r"event type mismatch.*events/infections"):
+        _run_cli(monkeypatch, first_run, second_run, tmp_path / "stitched")
+
+    assert not (tmp_path / "stitched").exists()
+
+
 # --------------------------------------------------------------------------
 # Coverage: every person an event references must be in the stitched lookup.
 # --------------------------------------------------------------------------

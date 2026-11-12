@@ -255,6 +255,24 @@ def _event_type_paths(h5_path: Path) -> set[str]:
     return {d.path for d in summary.datasets if d.path.startswith(EVENTS_PREFIX)}
 
 
+def check_event_types_match(first_h5: Path, second_h5: Path) -> set[str]:
+    """Hard-fail if the two files hold different `events/*` tables; return the
+    shared set.
+
+    A resumed run records the same event types as the run it resumed from. A
+    type in only one file would have no defined join: copied whole from the
+    first run it would carry the abandoned timeline past the split.
+    """
+    first_paths = _event_type_paths(first_h5)
+    second_paths = _event_type_paths(second_h5)
+    if first_paths != second_paths:
+        raise ValueError(
+            f"event type mismatch: only in {first_h5}: {sorted(first_paths - second_paths)}, "
+            f"only in {second_h5}: {sorted(second_paths - first_paths)}"
+        )
+    return first_paths
+
+
 def detect_resume_time(second_h5: h5py.File) -> float:
     """Earliest event time recorded by the resumed run: the split time, from
     which the resumed run owns every event (see the module docstring).
@@ -328,17 +346,10 @@ def stitch_event_type(
     """Write one `events/<type>` dataset: first run's rows before `split_time`,
     then all of the second run's rows. Returns this type's earliest second-run
     event time (`None` if the second run has none), for `check_boundary`.
+    Both files must hold `event_path` (see `check_event_types_match`).
     """
-    first_dset = first_h5.get(event_path)
-    second_dset = second_h5.get(event_path)
-
-    if first_dset is None or second_dset is None:
-        # Not every file has every event type (june_events/CONTEXT.md). Copy
-        # whichever side has it through unchanged rather than dropping it.
-        source_h5, source_dset = (first_h5, first_dset) if first_dset is not None else (second_h5, second_dset)
-        logger.warning("%s only present in %s — copying through unchanged", event_path, source_h5.filename)
-        source_h5.copy(event_path, output_h5, name=event_path)
-        return None
+    first_dset = first_h5[event_path]
+    second_dset = second_h5[event_path]
 
     if TIME_FIELD not in first_dset.dtype.names or TIME_FIELD not in second_dset.dtype.names:
         raise ValueError(f"{event_path} is missing a {TIME_FIELD!r} field in one of the input files")
@@ -389,20 +400,14 @@ def load_stitched_located_events(
     first_h5_path = first_run_dir / "simulation_events.h5"
     second_h5_path = second_run_dir / "simulation_events.h5"
     check_registries_match(first_h5_path, second_h5_path)
+    if event_path not in check_event_types_match(first_h5_path, second_h5_path):
+        raise KeyError(f"{event_path} not present in {first_run_dir} or {second_run_dir}")
 
     with h5py.File(second_h5_path, "r") as second_h5:
         split_time = detect_resume_time(second_h5)
 
     first_located = load_geo_events(str(first_h5_path), event_path)
     second_located = load_geo_events(str(second_h5_path), event_path)
-    if first_located is None and second_located is None:
-        raise KeyError(f"{event_path} not present in {first_run_dir} or {second_run_dir}")
-    if first_located is None or second_located is None:
-        source_dir, located = (
-            (first_run_dir, first_located) if second_located is None else (second_run_dir, second_located)
-        )
-        logger.warning("%s only present in %s — returning it unchanged", event_path, source_dir)
-        return located, split_time
 
     first_kept = first_located[first_located[TIME_FIELD] < split_time]
     second_earliest = float(second_located[TIME_FIELD].min())
@@ -438,7 +443,7 @@ def check_boundary(split_time: float, second_run_first_times: dict[str, float], 
     time by hand, where a deliberate gap or overlap is the caller's business.
     """
     if not second_run_first_times:
-        raise ValueError("no event type was present in both runs — nothing was stitched")
+        raise ValueError("no event type has second-run rows — nothing was stitched")
 
     earliest_path = min(second_run_first_times, key=second_run_first_times.get)
     earliest_time = second_run_first_times[earliest_path]
@@ -618,6 +623,7 @@ def main() -> None:
 
     check_runs_are_stitchable(args.first_run_dir, args.second_run_dir)
     check_registries_match(first_h5_path, second_h5_path)
+    event_paths = check_event_types_match(first_h5_path, second_h5_path)
 
     output_h5_path = args.output_dir / "simulation_events.h5"
 
@@ -647,7 +653,6 @@ def main() -> None:
                 write_lookups(first_h5, second_h5, output_h5)
 
                 second_run_first_times = {}
-                event_paths = _event_type_paths(first_h5_path) | _event_type_paths(second_h5_path)
                 for event_path in sorted(event_paths):
                     first_time = stitch_event_type(first_h5, second_h5, output_h5, event_path, split_time)
                     if first_time is not None:
