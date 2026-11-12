@@ -30,6 +30,12 @@ Where each part of an **Events file** lives — `events/<Event type>`,
 the row-chunk size for large reads. Declared once, in `june_events`; every reader
 and writer of the file takes it from there rather than restating it.
 
+**Stitched Events file**:
+An **Events file** built from a run and a run resumed from one of its
+checkpoints — the first run's events before the resume time, then all of the
+second's. Its people **Lookup table** is the union of both runs'.
+_Avoid_: assuming either input's lookups cover the stitched events.
+
 **World file**:
 `world_state.h5` — geography, population, venues for a run. Optional. Read (via
 the installed `world_reader` dependency) by `core/load_data/world`. Supplies the

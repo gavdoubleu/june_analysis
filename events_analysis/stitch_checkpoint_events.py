@@ -16,6 +16,15 @@ visible downwards spike on the join day. The split time is therefore
 auto-detected as the second run's earliest recorded event time; `--split-day`
 exists only to override that.
 
+Lookups: `lookups/people` lists only the people a run's events reference, so
+it differs between the two runs even with a shared World file. It and
+`lookups/people_properties/*` are merged as a union by `person_id` (second run
+wins on overlap; a shared person must match exactly, else the stitch fails).
+The other lookups are copied from the first run after a shape, dtype and
+first/last-chunk check against the second; `metadata/` registries must match
+exactly and are copied from the first run. After writing,
+every event's `person_id` must appear in the merged people lookup.
+
 Only plain, already-decompressed `.h5` inputs are supported (see each run
 dir's `simulation_events.h5.bz2` — decompress with `bunzip2` first).
 
@@ -37,10 +46,22 @@ from pathlib import Path
 
 import h5py
 import numpy as np
+import pandas as pd
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from core.load_data import load_geo_events  # noqa: E402
+from core.load_data.june_events import PEOPLE_DATASET  # noqa: E402
 from core.load_data.june_events.introspect.scan import inspect_file  # noqa: E402
+from events_analysis.people_lookup_merge import (  # noqa: E402
+    EXAMPLE_ID_COUNT,
+    PERSON_ID_FIELD,
+    merge_people_lookups,
+    merge_people_property,
+)
+
+PEOPLE_PROPERTIES_GROUP_NAME = "people_properties"
+PEOPLE_PROPERTIES_GROUP = f"lookups/{PEOPLE_PROPERTIES_GROUP_NAME}"
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -92,8 +113,10 @@ def check_runs_are_stitchable(first_run_dir: Path, second_run_dir: Path) -> None
     """Hard-fail if the two runs don't share a world and a start date.
 
     Same start date makes `time` (days since start) comparable across the two
-    files; same world file makes the geo/lookup tables (below) identical, so
-    it's safe to take them from either run rather than merging them.
+    files; same world file means the World-derived lookups should agree,
+    which `check_shared_lookups_match` spot-checks. `lookups/people` is not
+    World-determined (each run lists only the people its events reference),
+    so `write_lookups` merges it from both runs.
     """
     first_manifest = _read_manifest(first_run_dir)
     second_manifest = _read_manifest(second_run_dir)
@@ -141,6 +164,72 @@ def check_registries_match(first_h5: Path, second_h5: Path) -> None:
             )
 
     logger.info("registries OK: %d registries identical across both files", len(first_registries))
+
+
+def _lookup_dataset_paths(h5: h5py.File) -> set[str]:
+    paths = set()
+    if "lookups" in h5:
+        h5["lookups"].visititems(
+            lambda name, obj: paths.add(f"lookups/{name}") if isinstance(obj, h5py.Dataset) else None
+        )
+    return paths
+
+
+def _blocks_differ(first_block: np.ndarray, second_block: np.ndarray) -> bool:
+    """Element-wise inequality, field by field; NaN counts as equal to NaN."""
+    for field in first_block.dtype.names or (None,):
+        first_values = first_block if field is None else first_block[field]
+        second_values = second_block if field is None else second_block[field]
+        differs = first_values != second_values
+        if np.issubdtype(first_values.dtype, np.floating):
+            differs &= ~(np.isnan(first_values) & np.isnan(second_values))
+        if np.any(differs):
+            return True
+    return False
+
+
+def check_shared_lookups_match(first_h5: h5py.File, second_h5: h5py.File) -> None:
+    """Hard-fail if a lookup copied from the first run differs from the second's.
+
+    `write_lookups` copies every lookup except `people` and `people_properties/*`
+    from the first run. Both runs share a World file, so those tables should be
+    identical; this checks shape and dtype, then the first and last storage
+    chunks element-wise (`CHUNK_ROWS` rows for a contiguous table) — a cheap
+    tripwire, not a full comparison.
+
+    Also requires both runs to hold the same set of lookup datasets, including
+    `people_properties/*`, which `write_lookups` merges by name.
+    """
+    first_paths = _lookup_dataset_paths(first_h5)
+    second_paths = _lookup_dataset_paths(second_h5)
+    for path in sorted(first_paths ^ second_paths):
+        holder = first_h5 if path in first_paths else second_h5
+        raise ValueError(f"{path} is only in {holder.filename} — the two runs' lookups don't match")
+
+    for path in sorted(first_paths):
+        if path == PEOPLE_DATASET or path.startswith(f"{PEOPLE_PROPERTIES_GROUP}/"):
+            continue
+        first_dset, second_dset = first_h5[path], second_h5[path]
+        if first_dset.shape != second_dset.shape or first_dset.dtype != second_dset.dtype:
+            raise ValueError(
+                f"{path} differs between runs in shape/dtype: {first_h5.filename} has "
+                f"{first_dset.shape} {first_dset.dtype}, {second_h5.filename} has "
+                f"{second_dset.shape} {second_dset.dtype}"
+            )
+        if first_dset.ndim == 0 or first_dset.shape[0] == 0:
+            continue
+        row_count = first_dset.shape[0]
+        block_rows = first_dset.chunks[0] if first_dset.chunks else CHUNK_ROWS
+        last_start = (row_count - 1) // block_rows * block_rows
+        for start in sorted({0, last_start}):
+            stop = min(start + block_rows, row_count)
+            if _blocks_differ(first_dset[start:stop], second_dset[start:stop]):
+                raise ValueError(
+                    f"{path} differs between {first_h5.filename} and {second_h5.filename} "
+                    f"in rows {start}:{stop} — the two runs don't share this lookup"
+                )
+
+    logger.info("shared lookups OK: %d lookup datasets present in both files", len(first_paths))
 
 
 # --------------------------------------------------------------------------
@@ -260,6 +349,61 @@ def stitch_event_type(
     return first_second_time
 
 
+def load_stitched_located_events(
+    first_run_dir: Path, second_run_dir: Path, event_path: str
+) -> tuple[pd.DataFrame, float]:
+    """In-memory equivalent of the file-level stitch, for one event type.
+
+    For plotting: joins the two runs the same way `main` does, without writing
+    a third `simulation_events.h5` (the two inputs are already 8-9GB each).
+    Runs the same preconditions as the CLI path — `check_runs_are_stitchable`,
+    `check_registries_match` — auto-detects the resume time via
+    `detect_resume_time`, then loads `event_path` from both runs through
+    `load_geo_events` and returns `first_run[time < split_time]` concatenated
+    with all of `second_run`, plus the split time used.
+
+    Unlike `check_boundary`, this only has one event type loaded, so it can't
+    fall back to another type's earliest time if `event_path` happens to be
+    silent at the exact resume instant — it warns rather than raises in that
+    case, since a silent type at the boundary is expected behaviour, not a
+    stitching fault.
+    """
+    check_runs_are_stitchable(first_run_dir, second_run_dir)
+    first_h5_path = first_run_dir / "simulation_events.h5"
+    second_h5_path = second_run_dir / "simulation_events.h5"
+    check_registries_match(first_h5_path, second_h5_path)
+
+    with h5py.File(second_h5_path, "r") as second_h5:
+        split_time = detect_resume_time(second_h5)
+
+    first_located = load_geo_events(str(first_h5_path), event_path)
+    second_located = load_geo_events(str(second_h5_path), event_path)
+    if first_located is None and second_located is None:
+        raise KeyError(f"{event_path} not present in {first_run_dir} or {second_run_dir}")
+    if first_located is None or second_located is None:
+        source_dir, located = (
+            (first_run_dir, first_located) if second_located is None else (second_run_dir, second_located)
+        )
+        logger.warning("%s only present in %s — returning it unchanged", event_path, source_dir)
+        return located, split_time
+
+    first_kept = first_located[first_located[TIME_FIELD] < split_time]
+    second_earliest = float(second_located[TIME_FIELD].min())
+    if abs(second_earliest - split_time) > TIME_TOLERANCE_DAYS:
+        logger.warning(
+            "%s: second run's earliest event is %s, not split_time=%s (offset %.4f days) — "
+            "expected if this event type is silent at the resume instant",
+            event_path, second_earliest, split_time, second_earliest - split_time,
+        )
+
+    stitched = pd.concat([first_kept, second_located], ignore_index=True)
+    logger.info(
+        "%s: %d rows from first run (time<%s) + %d rows from second run = %d total",
+        event_path, len(first_kept), split_time, len(second_located), len(stitched),
+    )
+    return stitched, split_time
+
+
 def check_boundary(split_time: float, second_run_first_times: dict[str, float], strict: bool = True) -> None:
     """Report on whether the join came out seamless, using the exact per-row
     minima gathered while copying rather than `detect_resume_time`'s head scan.
@@ -303,20 +447,99 @@ def check_boundary(split_time: float, second_run_first_times: dict[str, float], 
                 earliest_time, earliest_path, split_time)
 
 
-def copy_non_event_data(source_h5: h5py.File, output_h5: h5py.File) -> None:
-    """Copy every top-level group except `events/` straight across.
+def check_person_coverage(stitched_h5: h5py.File) -> None:
+    """Hard-fail if a stitched event references a person absent from the
+    stitched `lookups/people`.
 
-    Covers `metadata/` (registries) and `lookups/` (people, venues,
-    people_properties/*) — deterministic from the shared world file, so
-    identical between the two runs (checked by `check_registries_match` for
-    the registries; the rest follow the same reasoning). Taken from
-    `source_h5` alone rather than merged.
+    Such an event would resolve to no person geo and be silently dropped by
+    aggregation. Event types without a `person_id` field are skipped. Reads
+    each table in `CHUNK_ROWS`-row blocks.
     """
-    for name in source_h5:
-        if name == "events":
+    lookup_ids = np.sort(stitched_h5[PEOPLE_DATASET].fields(PERSON_ID_FIELD)[:])
+    for name, dataset in stitched_h5.get("events", {}).items():
+        if PERSON_ID_FIELD not in (dataset.dtype.names or ()):
             continue
-        source_h5.copy(name, output_h5, name=name)
-        logger.info("copied %r from %s", name, source_h5.filename)
+        missing_ids = set()
+        for start in range(0, dataset.shape[0], CHUNK_ROWS):
+            chunk_ids = np.unique(dataset.fields(PERSON_ID_FIELD)[start : start + CHUNK_ROWS])
+            missing_ids.update(chunk_ids[~np.isin(chunk_ids, lookup_ids, assume_unique=True)].tolist())
+        if missing_ids:
+            raise ValueError(
+                f"events/{name} references {len(missing_ids)} people missing from the stitched "
+                f"{PEOPLE_DATASET}, e.g. person_id {sorted(missing_ids)[:EXAMPLE_ID_COUNT]}"
+            )
+    logger.info("coverage OK: every event's person_id is in %s", PEOPLE_DATASET)
+
+
+def _create_like(output_h5: h5py.File, path: str, data: np.ndarray, template: h5py.Dataset) -> None:
+    """Write `data` at `path` with `template`'s dtype, chunking and compression,
+    so the merged table reads like the source one."""
+    output_h5.create_dataset(
+        path,
+        data=data,
+        dtype=template.dtype,
+        chunks=template.chunks,
+        # A bounded maxshape fits the template's rows, not the merge's; carry
+        # over only whether the table is resizable.
+        maxshape=(None,) if None in (template.maxshape or ()) else None,
+        compression=template.compression,
+        compression_opts=template.compression_opts,
+        shuffle=template.shuffle,
+        fletcher32=template.fletcher32,
+    )
+
+
+def write_lookups(first_h5: h5py.File, second_h5: h5py.File, output_h5: h5py.File) -> None:
+    """Write every non-event group: the merged people lookup plus everything
+    else copied from `first_h5`.
+
+    `lookups/people` is a per-run subset (only the people a run's events
+    reference), so it is merged from both runs (`merge_people_lookups`).
+    `metadata/` (registries, checked by `check_registries_match`) and the other
+    lookups are copied from the first run.
+
+    `lookups/people_properties/*` is positionally aligned with `lookups/people`,
+    so each property is merged with the same row selection
+    (`merge_people_property`).
+    """
+    for name in first_h5:
+        if name in ("events", "lookups"):
+            continue
+        first_h5.copy(name, output_h5, name=name)
+        logger.info("copied %r from %s", name, first_h5.filename)
+
+    lookups = first_h5.get("lookups", {})
+    for name in lookups:
+        if name in ("people", PEOPLE_PROPERTIES_GROUP_NAME):
+            continue
+        first_h5.copy(f"lookups/{name}", output_h5, name=f"lookups/{name}")
+        logger.info("copied 'lookups/%s' from %s", name, first_h5.filename)
+
+    if "people" not in lookups:
+        return
+    first_people = first_h5[PEOPLE_DATASET][:]
+    second_people = second_h5[PEOPLE_DATASET][:]
+    merged_people = merge_people_lookups(first_people, second_people)
+    _create_like(output_h5, PEOPLE_DATASET, merged_people, first_h5[PEOPLE_DATASET])
+    shared_count = np.isin(first_people[PERSON_ID_FIELD], second_people[PERSON_ID_FIELD]).sum()
+    logger.info(
+        "merged %s: %d rows (%d from first run, %d from second run, %d shared)",
+        PEOPLE_DATASET, len(merged_people), len(first_people), len(second_people), shared_count,
+    )
+    # Copies, not field views, so the record arrays are freed below.
+    first_person_ids = first_people[PERSON_ID_FIELD].copy()
+    second_person_ids = second_people[PERSON_ID_FIELD].copy()
+    del first_people, second_people, merged_people
+
+    # One property at a time: full-GB property tables don't all fit in RAM.
+    for property_name in lookups.get(PEOPLE_PROPERTIES_GROUP_NAME, {}):
+        path = f"{PEOPLE_PROPERTIES_GROUP}/{property_name}"
+        merged_values = merge_people_property(
+            first_person_ids, second_person_ids, first_h5[path][:], second_h5[path][:],
+            property_name=property_name,
+        )
+        _create_like(output_h5, path, merged_values, first_h5[path])
+        logger.info("merged %s: %d rows", path, len(merged_values))
 
 
 # --------------------------------------------------------------------------
@@ -339,7 +562,11 @@ def write_manifest(
         "split_time_auto_detected": split_time_auto_detected,
         "rule": (
             f"events/* = first_run[time < {split_time}] followed by all of second_run; "
-            "metadata/ and lookups/ copied from first_run"
+            "metadata/ copied from first_run; "
+            "lookups/people and lookups/people_properties/* = union of both runs by person_id "
+            "(second_run wins on overlap, overlap verified equal); "
+            "other lookups/ copied from first_run (shape, dtype and first/last chunk verified "
+            "against second_run, not a full comparison)"
         ),
     }
     with open(output_dir / "manifest.yaml", "w") as fh:
@@ -373,11 +600,12 @@ def main() -> None:
     check_runs_are_stitchable(args.first_run_dir, args.second_run_dir)
     check_registries_match(first_h5_path, second_h5_path)
 
-    args.output_dir.mkdir(parents=True, exist_ok=True)
     output_h5_path = args.output_dir / "simulation_events.h5"
 
     with h5py.File(first_h5_path, "r") as first_h5, \
          h5py.File(second_h5_path, "r") as second_h5:
+        check_shared_lookups_match(first_h5, second_h5)
+
         resume_time = detect_resume_time(second_h5)
         logger.info("second run resumed at time=%s (day %d, %s of a day in)",
                     resume_time, int(resume_time), round(resume_time % 1, 4))
@@ -391,17 +619,33 @@ def main() -> None:
                 args.split_day, resume_time, abs(args.split_day - resume_time),
             )
 
-        with h5py.File(output_h5_path, "w") as output_h5:
-            copy_non_event_data(first_h5, output_h5)
+        # Only now, with every precondition passed, does anything get written.
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        # A manifest left by an earlier stitch would vouch for a failed one.
+        (args.output_dir / "manifest.yaml").unlink(missing_ok=True)
+        try:
+            with h5py.File(output_h5_path, "w") as output_h5:
+                write_lookups(first_h5, second_h5, output_h5)
 
-            second_run_first_times = {}
-            event_paths = _event_type_paths(first_h5_path) | _event_type_paths(second_h5_path)
-            for event_path in sorted(event_paths):
-                first_time = stitch_event_type(first_h5, second_h5, output_h5, event_path, split_time)
-                if first_time is not None:
-                    second_run_first_times[event_path] = first_time
+                second_run_first_times = {}
+                event_paths = _event_type_paths(first_h5_path) | _event_type_paths(second_h5_path)
+                for event_path in sorted(event_paths):
+                    first_time = stitch_event_type(first_h5, second_h5, output_h5, event_path, split_time)
+                    if first_time is not None:
+                        second_run_first_times[event_path] = first_time
+        except BaseException:
+            # A half-written file would read as a valid stitch (e.g. after an
+            # overlap conflict in write_lookups), so remove it.
+            output_h5_path.unlink(missing_ok=True)
+            raise
 
-    check_boundary(split_time, second_run_first_times, strict=args.split_day is None)
+    try:
+        check_boundary(split_time, second_run_first_times, strict=args.split_day is None)
+        with h5py.File(output_h5_path, "r") as output_h5:
+            check_person_coverage(output_h5)
+    except BaseException:
+        output_h5_path.unlink(missing_ok=True)
+        raise
     write_manifest(args.output_dir, args.first_run_dir, args.second_run_dir,
                    split_time, args.split_day is None)
     logger.info("wrote %s", output_h5_path)

@@ -36,6 +36,13 @@ legitimate multi-row entity: `enrich/` raises on it by default. Callers who
 need to force the merge through anyway (e.g. to inspect corrupt data rather
 than fail outright) can opt out via an explicit parameter — the fan-out is
 never silent.
+Coverage differs by table. `lookups/people` covers only the people the run's
+events reference — a per-run subset, so two runs on the same World file can
+hold different person sets. `population_summary` covers the whole population.
+`is_dead`/`death_time` on `lookups/people` are registration-time values, not
+end-of-run state.
+_Avoid_: assuming `lookups/people` is world-determined, or identical between
+runs that share a World file.
 `people_properties/*` is a special case: each property (`ethnicity`,
 `comorbidities`, etc.) is its own same-length dataset with no `person_id`
 column of its own — row *i* corresponds to row *i* of `lookups/people` by
