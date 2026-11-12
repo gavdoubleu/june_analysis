@@ -31,6 +31,29 @@ def test_numpy_and_numba_paths_give_identical_dense_counts():
     assert numpy_counts.sum() == 5000
 
 
+@pytest.mark.skipif(not numba_available(), reason="numba not installed")
+def test_forced_numba_matches_numpy():
+    rng = np.random.default_rng(2)
+    n_bins, n_geo = 30, 50
+    bin_indices = rng.integers(0, n_bins, 5000)
+    geo_indices = rng.integers(0, n_geo, 5000)
+
+    numpy_counts = count_dense(bin_indices, geo_indices, n_bins, n_geo, use_numba=False)
+    numba_counts = count_dense(bin_indices, geo_indices, n_bins, n_geo, use_numba=True)
+
+    np.testing.assert_array_equal(numpy_counts, numba_counts)
+
+
+def test_forced_numba_raises_when_unavailable(monkeypatch):
+    from .. import kernels
+
+    monkeypatch.setattr(kernels, "_numba_kernel", False)
+    with pytest.raises(ImportError, match="numba"):
+        count_dense(np.array([0]), np.array([0]), 1, 1, use_numba=True)
+    # Auto-select still falls back silently.
+    assert count_dense(np.array([0]), np.array([0]), 1, 1, use_numba=None).sum() == 1
+
+
 def test_aggregate_events_identical_across_kernels(larger_events):
     import pandas as pd
 
