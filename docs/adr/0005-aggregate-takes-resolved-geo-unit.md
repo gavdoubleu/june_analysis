@@ -106,3 +106,26 @@ array. One extraction now serves every level.
 Rollup ships in `core` for tables, curves and cross-run comparison; the animator
 does not expose it. Coarsening does not improve a map and generally harms one —
 see ADR-0007's amendment.
+
+## Amendment — per-source geo rides on the Located event table
+
+A Consumer that reinterprets a resolved `geo_unit_id` (the map's `-1` fallback,
+ADR-0008) needs a **Geo source**'s own geo unit as well as the coalesced one.
+Re-calling `geo_events` with a different priority to get it re-reads the event
+table and the lookup — the bulk reads `load_geo_events` has just done — and
+pairs the two frames by row position, an order nothing promises.
+
+So `load_geo_events` / `geo_events` take `source_geo` (default `()`): each named
+source adds a `<source>_geo_unit_id` column beside `geo_unit_id`, from the same
+read. `geo_priority` alone decides `geo_unit_id`; a source in `source_geo` but
+not in `geo_priority` is joined only to fill its own column.
+
+- Default output is unchanged (`time, geo_unit_id`); `aggregate_events`'s input
+  rule above still holds — extra columns are the caller's to drop or use.
+- A requested source that cannot supply geo (**Absent** or **Malformed**) yields
+  an all-`NaN` column, not a missing one: the frame's columns are fixed by the
+  call, never by the file.
+- Exposing per-source geo is extraction, not policy: core still keeps `-1` in
+  `geo_unit_id`. A core option to treat `-1` as unresolved was rejected — it
+  would move the map fallback into core (ADR-0008).
+- Cost: one float column per requested source, only when asked (ADR-0004).

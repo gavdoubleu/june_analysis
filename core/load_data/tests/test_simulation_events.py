@@ -101,6 +101,15 @@ def test_geo_events_delegates_and_forwards_priority(tmp_path):
     )
 
 
+def test_geo_events_forwards_source_geo(tmp_path):
+    path = _write_file(tmp_path / "events.h5")
+    run = SimulationEvents(path)
+    pd.testing.assert_frame_equal(
+        run.geo_events("infections", source_geo=("person",)),
+        load_geo_events(path, "events/infections", source_geo=("person",)),
+    )
+
+
 def test_absent_event_type_raises_keyerror_listing_available(tmp_path):
     run = SimulationEvents(_write_file(tmp_path / "events.h5"))
 

@@ -51,4 +51,5 @@ alternatives:
   `load_geo_events` keeps it. A map cannot place `-1`, so the driver alone
   (`located_events_for_map`) falls its events back to the person's residence geo,
   dropping any still unplaceable — a Consumer reinterpretation, never a `core`
-  change.
+  change. The residence geo comes from the same load (`source_geo=("person",)`,
+  ADR-0005), not a second `geo_events` call: one bulk read, no row-order pairing.

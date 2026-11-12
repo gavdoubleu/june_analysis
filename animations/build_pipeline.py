@@ -41,16 +41,24 @@ def located_events_for_map(events, event_type, geo_priority=("venue", "person"))
     :func:`animations.animator_config.default_geo_priority`.
     """
     import numpy as np
+    import pandas as pd
 
-    located = events.geo_events(event_type, geo_priority=geo_priority)
-    seed = located["geo_unit_id"] == _NO_GEOGRAPHY_ID
     # Person residence is the only fallback for a seed venue; pointless (and a
-    # wasted load) when person is already the priority.
-    if seed.any() and tuple(geo_priority) != ("person",):
-        by_person = events.geo_events(event_type, geo_priority=("person",))
-        located.loc[seed, "geo_unit_id"] = by_person.loc[seed, "geo_unit_id"]
-    located.loc[located["geo_unit_id"] == _NO_GEOGRAPHY_ID, "geo_unit_id"] = np.nan
-    return located
+    # wasted column) when person is already the sole priority. It rides on the
+    # same load, so the event table and people lookup are read once.
+    fallback = tuple(geo_priority) != ("person",)
+    located = events.geo_events(
+        event_type,
+        geo_priority=geo_priority,
+        source_geo=("person",) if fallback else (),
+    )
+    geo_unit = located["geo_unit_id"]
+    if fallback:
+        geo_unit = geo_unit.mask(
+            geo_unit == _NO_GEOGRAPHY_ID, located["person_geo_unit_id"]
+        )
+    geo_unit = geo_unit.mask(geo_unit == _NO_GEOGRAPHY_ID, np.nan)
+    return pd.DataFrame({"time": located["time"], "geo_unit_id": geo_unit})
 
 
 def resolve_event_type(events, event_type: str | None) -> str:

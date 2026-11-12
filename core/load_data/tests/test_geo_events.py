@@ -126,3 +126,34 @@ def test_lookup_without_id_column_skips_source_not_raises(tmp_path):
 
     located = load_geo_events(str(path), "events/infections")
     np.testing.assert_array_equal(located["geo_unit_id"].to_numpy(), [1.0, 2.0])
+
+
+def test_source_geo_adds_column_without_changing_priority(tmp_path):
+    # person is requested as a source column but not in the priority: it fills
+    # only person_geo_unit_id; geo_unit_id stays venue-only (row1 unresolved).
+    located = load_geo_events(
+        _write_file(tmp_path / "e.h5"),
+        "events/infections",
+        geo_priority=("venue",),
+        source_geo=("person",),
+    )
+    assert list(located.columns) == ["time", "geo_unit_id", "person_geo_unit_id"]
+    np.testing.assert_array_equal(
+        located["geo_unit_id"].to_numpy(), [100.0, np.nan, 200.0]
+    )
+    np.testing.assert_array_equal(
+        located["person_geo_unit_id"].to_numpy(), [1.0, 2.0, 3.0]
+    )
+
+
+def test_source_geo_for_unavailable_source_is_all_nan_column(tmp_path):
+    # hospital_admissions has no venue_id: the requested venue column still
+    # appears (columns depend on the call, not the file), all NaN.
+    located = load_geo_events(
+        _write_file(tmp_path / "e.h5"),
+        "events/hospital_admissions",
+        source_geo=("venue",),
+    )
+    assert list(located.columns) == ["time", "geo_unit_id", "venue_geo_unit_id"]
+    assert located["venue_geo_unit_id"].isna().all()
+    np.testing.assert_array_equal(located["geo_unit_id"].to_numpy(), [1.0, 2.0])

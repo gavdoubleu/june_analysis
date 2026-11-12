@@ -123,6 +123,27 @@ def test_map_located_falls_back_from_seed_venue_to_person_geo(tmp_path):
     np.testing.assert_array_equal(located["geo_unit_id"].to_numpy(), [5.0, 200.0])
 
 
+def test_map_located_reads_events_once_and_keeps_located_shape(tmp_path):
+    # The residence fallback comes from the same load, not a second geo_events
+    # call re-reading the event table and people lookup.
+    from core.load_data.simulation_events import SimulationEvents
+
+    from ..build_pipeline import located_events_for_map
+
+    events = SimulationEvents(_write_events_with_seed_venue(tmp_path / "e.h5"))
+    calls = []
+    real_geo_events = events.geo_events
+
+    def counting_geo_events(*args, **kwargs):
+        calls.append((args, kwargs))
+        return real_geo_events(*args, **kwargs)
+
+    events.geo_events = counting_geo_events
+    located = located_events_for_map(events, "infections")
+    assert len(calls) == 1
+    assert list(located.columns) == ["time", "geo_unit_id"]
+
+
 def test_person_priority_attributes_event_to_residence_not_venue(tmp_path):
     # person 2 lives in geo 6 but was infected at venue 11 in geo 200: under
     # person priority the event counts against 6, the unit whose population the
