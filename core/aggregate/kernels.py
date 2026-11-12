@@ -60,8 +60,8 @@ def count_dense(bin_indices, geo_indices, n_bins, n_geo, use_numba=None):
     """Count events into a dense ``(n_bins, n_geo)`` int array.
 
     ``bin_indices`` and ``geo_indices`` are aligned 0-based index arrays.
-    ``use_numba``: None auto-selects numba when installed; False forces numpy;
-    True forces numba (falling back to numpy if unavailable).
+    ``use_numba``: None auto-selects numba when installed, else numpy; False
+    forces numpy; True forces numba and raises ``ImportError`` if unavailable.
     """
     bin_indices = np.ascontiguousarray(bin_indices, dtype=np.int64)
     geo_indices = np.ascontiguousarray(geo_indices, dtype=np.int64)
@@ -71,5 +71,7 @@ def count_dense(bin_indices, geo_indices, n_bins, n_geo, use_numba=None):
 
     kernel = _get_numba_kernel()
     if kernel is None:
+        if use_numba is True:
+            raise ImportError("use_numba=True but numba is not installed")
         return _count_numpy(bin_indices, geo_indices, n_bins, n_geo)
     return kernel(bin_indices, geo_indices, n_bins, n_geo)

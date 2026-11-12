@@ -1,5 +1,5 @@
-"""Geographic projection maths for the animator: UTM zone/EPSG selection and
-bounding box from a set of geo-unit centroids.
+"""Geographic projection maths for the animator: UTM zone/EPSG selection from a
+set of geo-unit centroids.
 
 Zone selection is pure arithmetic on the coordinate medians (borrowed from
 ``MAY2/.../world_map/projection/utm.py``), so it needs no projection library and
@@ -38,24 +38,9 @@ def utm_epsg(coords: dict[int, tuple[float, float]]) -> int:
 
     Northern band ``32600 + zone``; southern ``32700 + zone``.
     """
-    median_lat, median_lon = _medians(coords)
-    zone = _zone_from_lon(median_lon)
+    median_lat, _ = _medians(coords)
     hemisphere_offset = 100 if median_lat < 0 else 0
-    return 32600 + zone + hemisphere_offset
-
-
-def bbox_from_coords(
-    coords: dict[int, tuple[float, float]],
-) -> dict[str, float]:
-    """WGS84 bounding box ``{west, east, south, north}`` over all centroids."""
-    lats = [lat for lat, _ in coords.values()]
-    lons = [lon for _, lon in coords.values()]
-    return {
-        "west": min(lons),
-        "east": max(lons),
-        "south": min(lats),
-        "north": max(lats),
-    }
+    return 32600 + utm_zone(coords) + hemisphere_offset
 
 
 def wgs84_to_utm(lats, lons, epsg: int):

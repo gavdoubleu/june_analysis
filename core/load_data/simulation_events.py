@@ -1,4 +1,4 @@
-"""A ``june_analysis``-owned facade above the vendored ``june_events`` reader.
+"""Reader handle to one run's *Events file*.
 
 ``SimulationEvents`` is a bound handle to one run's *Events file*: it owns the
 ``events/`` HDF5 prefix and the ``str(path)`` coercion that Consumers otherwise
@@ -66,13 +66,19 @@ class SimulationEvents:
             self._path, self._dataset_path(event_type), columns=columns
         )
 
-    def geo_events(self, event_type: str, geo_priority=("venue", "person")):
+    def geo_events(
+        self, event_type: str, geo_priority=("venue", "person"), source_geo=()
+    ):
         """Light geo path — the *Located event table* (``time, geo_unit_id``) for
         ``event_type``. The cheap feed for ``aggregate_events``: joins only
         ``geo_unit_id`` from the lookups and coalesces per ``geo_priority``, rather
-        than the full people/venue metadata of ``enriched``."""
+        than the full people/venue metadata of ``enriched``. ``source_geo`` adds
+        per-source ``<source>_geo_unit_id`` columns (see ``load_geo_events``)."""
         return load_geo_events(
-            self._path, self._dataset_path(event_type), geo_priority=geo_priority
+            self._path,
+            self._dataset_path(event_type),
+            geo_priority=geo_priority,
+            source_geo=source_geo,
         )
 
     def enriched(self, event_type: str, with_people: bool = True, with_venues: bool = True):
