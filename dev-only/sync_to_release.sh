@@ -12,7 +12,7 @@ EXCLUDES=(
   ':(glob,exclude)**/tests/**'
   ':(exclude)docs/adr'
   ':(exclude)docs/plans'
-  ':(exclude)CONTEXT.md'
+  ':(glob,exclude)**/CONTEXT.md'
   ':(exclude)dev-only'
 )
 

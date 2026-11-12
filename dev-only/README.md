@@ -25,7 +25,7 @@ not a matching tag).
 - `**/tests/**`
 - `docs/adr/`
 - `docs/plans/`
-- `CONTEXT.md`
+- `**/CONTEXT.md` (top-level and nested)
 - `dev-only/` (this directory)
 
 Edit `EXCLUDES` in `sync_to_release.sh` to change the list.
