@@ -136,3 +136,27 @@ def test_missing_dataset_returns_none(tmp_path):
     path = _write_infections_with_symptoms(str(tmp_path / "events.h5"))
 
     assert load_decoded_events(path, "events/deaths", columns=["time"]) is None
+
+
+def test_absent_infector_symptom_decodes_as_no_infector(tmp_path):
+    # The engine stores 255 when it has no infector symptom, both for rows with
+    # no infector and for an infector whose symptom it could not look up.
+    path = str(tmp_path / "events.h5")
+    with h5py.File(path, "w") as fh:
+        infections = np.array(
+            [(1, -1, 255), (2, 1, 255), (3, 1, 1)],
+            dtype=[
+                ("person_id", "<i4"),
+                ("infector_id", "<i4"),
+                ("infector_symptom_id", "u1"),
+            ],
+        )
+        fh.create_dataset("events/infections", data=infections)
+        fh.create_dataset(
+            "metadata/registries/symptoms",
+            data=np.array(["recovered", "exposed"], dtype="S30"),
+        )
+
+    decoded = load_decoded_events(path, "events/infections")
+
+    assert list(decoded["infector_symptom"]) == ["no_infector", "no_infector", "exposed"]

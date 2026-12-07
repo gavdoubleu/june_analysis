@@ -21,22 +21,20 @@ DEFAULT_REGISTRY_COLUMNS = {
     "new_symptom_id": "symptoms",
 }
 
-# Only encounter_type_id has a real engine-side sentinel (uint8_t default 255,
-# event_logger.h). The symptom_id columns default to 0 ("recovered") — a real
-# registry entry, not a sentinel — so they get no entry here; decode_registry_column
-# then treats every index as ordinary registry data.
+NO_INFECTOR_LABEL = "no_infector"
+
+# The engine writes uint8 255 for "ordinary venue-level encounter" and for "no
+# infector symptom". old_symptom_id/new_symptom_id always hold a real symptom.
 REGISTRY_SENTINELS = {
     "encounter_type_id": UNSET_REGISTRY_INDEX,
+    "infector_symptom_id": UNSET_REGISTRY_INDEX,
 }
 
-# encounter_type_id's UNSET_REGISTRY_INDEX sentinel means "ordinary venue-level
-# force of infection", not a missing value — decode_registry_column's generic
-# "unknown" would understate the majority case.
+# More specific than decode_registry_column's generic "unknown".
 UNSET_LABEL_OVERRIDES = {
     "encounter_type_id": "regular_non_coordinated_encounter",
+    "infector_symptom_id": NO_INFECTOR_LABEL,
 }
-
-NO_INFECTOR_LABEL = "no_infector"
 
 
 def _decoded_column_name(id_column: str) -> str:
